@@ -9,7 +9,7 @@ def median_filter(img, kernel_size=3):
     return cv2.medianBlur(img, kernel_size)
 
 
-def gaussian_filter(img, kernel_size=7, sigma=1.4):
+def gaussian_filter(img, kernel_size=3, sigma=1.4):
     return cv2.GaussianBlur(
         img,
         (kernel_size, kernel_size),
@@ -47,14 +47,15 @@ def sobel(img, norm=True):
         gray = img
 
     gx = cv2.Sobel(
-        gray, cv2.CV_32F, 1, 0, ksize=3
+        gray, cv2.CV_64F, 1, 0, ksize=3
     )
 
     gy = cv2.Sobel(
-        gray, cv2.CV_32F, 0, 1, ksize=3
+        gray, cv2.CV_64F, 0, 1, ksize=3
     )
 
-    magnitude = cv2.magnitude(gx, gy)
+    magnitude = cv2.magnitude(gx.astype(np.float32),
+                              gy.astype(np.float32))
 
     if norm:
         magnitude = cv2.normalize(

@@ -35,10 +35,7 @@ def normalize_image(image):
     return result_rgb
 
 
-# --------------------------------------------------
 # 3. Histogram Equalization
-# --------------------------------------------------
-
 def equalize_histogram(image):
 
     gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
@@ -47,7 +44,7 @@ def equalize_histogram(image):
 
     return result_rgb
 
-
+# val obtenu a partir du tp
 def apply_clahe(image, clip_limit=2.0, tile_grid_size=(8, 8)):
     gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
     clahe = cv2.createCLAHE(

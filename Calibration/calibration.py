@@ -1,12 +1,13 @@
 """
-Reusable homography utilities for the Smart Interactive Whiteboard.
+Fonctions communes de calibration pour SMART INTERACTIVE WHITEBOARD.
 
-Coordinate convention:
-    camera_to_canvas(x, y) receives a point in CAMERA IMAGE pixels
-    and returns the corresponding point in APPLICATION CANVAS pixels.
+Ce module ne connaît PAS la manière dont les points sont obtenus.
+Les scripts Four-Point et Chessboard lui fournissent simplement des
+correspondances entre :
+    - camera_points : points dans l'image de la caméra ;
+    - canvas_points : points correspondants dans le Root Widget.
 
-The homography is valid only for the camera/projector/board arrangement
-and camera resolution used during calibration.
+Il calcule ensuite l'homographie, la sauvegarde et permet de la réutiliser.
 """
 
 import json
@@ -16,34 +17,110 @@ import cv2
 import numpy as np
 
 
-def compute_homography(camera_points, canvas_points):
+def compute_homography(
+    camera_points,
+    canvas_points,
+    method="auto",
+    ransac_reproj_threshold=3.0,
+    return_mask=False
+):
     """
-    Compute camera -> canvas homography from four corresponding points.
+    Calcule l'homographie caméra -> Root Widget.
 
-    Both arguments must have shape (4, 2), ordered consistently:
-    top-left, top-right, bottom-right, bottom-left.
+    Paramètres
+    ----------
+    camera_points : array-like (N, 2)
+        Coordonnées des points dans l'image caméra.
+    canvas_points : array-like (N, 2)
+        Coordonnées correspondantes dans le Root Widget.
+    method : str
+        "auto" :
+            - exactement 4 points -> cv2.getPerspectiveTransform ;
+            - plus de 4 points -> cv2.findHomography avec RANSAC.
+        "ransac" :
+            force cv2.findHomography avec RANSAC.
+    ransac_reproj_threshold : float
+        Seuil RANSAC en pixels dans le Root Widget.
+    return_mask : bool
+        Si True, retourne (H, mask). Sinon retourne seulement H.
+
+    Compatibilité :
+        L'appel historique compute_homography(points_camera, points_canvas)
+        utilisé par 04-calibrate_four_points.py continue donc de fonctionner.
     """
+
     src = np.asarray(camera_points, dtype=np.float32)
     dst = np.asarray(canvas_points, dtype=np.float32)
 
-    if src.shape != (4, 2) or dst.shape != (4, 2):
-        raise ValueError("camera_points and canvas_points must both have shape (4, 2).")
+    # Les deux tableaux doivent avoir exactement la même forme.
+    if src.ndim != 2 or dst.ndim != 2:
+        raise ValueError("Les points doivent être des tableaux de forme (N, 2).")
 
-    if abs(cv2.contourArea(src.reshape(-1, 1, 2))) < 1.0:
-        raise ValueError("The four camera points are degenerate or almost collinear.")
+    if src.shape != dst.shape or src.shape[1] != 2:
+        raise ValueError(
+            "camera_points et canvas_points doivent avoir la même forme (N, 2)."
+        )
 
-    H = cv2.getPerspectiveTransform(src, dst)
+    if len(src) < 4:
+        raise ValueError("Au moins quatre correspondances sont nécessaires.")
 
-    if not np.isfinite(H).all():
-        raise ValueError("Homography contains invalid values.")
+    if not np.isfinite(src).all() or not np.isfinite(dst).all():
+        raise ValueError("Les coordonnées contiennent des valeurs invalides.")
+
+    # Avec quatre points, on garde exactement la méthode historique.
+    if method == "auto" and len(src) == 4:
+        # Les quatre points doivent former un quadrilatère non dégénéré.
+        area = abs(cv2.contourArea(src.reshape(-1, 1, 2)))
+        if area < 1.0:
+            raise ValueError(
+                "Les quatre points caméra sont dégénérés ou presque alignés."
+            )
+
+        H = cv2.getPerspectiveTransform(src, dst)
+        mask = np.ones((4, 1), dtype=np.uint8)
+
+    else:
+        if method not in ("auto", "ransac"):
+            raise ValueError("method doit être 'auto' ou 'ransac'.")
+
+        # Pour le damier, il y a de nombreuses correspondances.
+        # RANSAC permet d'écarter d'éventuelles détections aberrantes.
+        H, mask = cv2.findHomography(
+            src,
+            dst,
+            cv2.RANSAC,
+            float(ransac_reproj_threshold)
+        )
+
+    if H is None:
+        raise ValueError("OpenCV n'a pas réussi à calculer l'homographie.")
+
+    H = np.asarray(H, dtype=np.float64)
+
+    if H.shape != (3, 3) or not np.isfinite(H).all():
+        raise ValueError("La matrice d'homographie obtenue est invalide.")
+
+    if return_mask:
+        return H, mask
 
     return H
 
 
 def transform_point(H, x, y):
-    """Transform one camera-image point into application-canvas coordinates."""
+    """
+    Transforme un point de l'image caméra vers le Root Widget.
+
+    Retourne (X, Y) en coordonnées flottantes, ou None si le résultat
+    est invalide.
+    """
+
     point = np.array([[[float(x), float(y)]]], dtype=np.float32)
-    mapped = cv2.perspectiveTransform(point, np.asarray(H, dtype=np.float64))
+
+    mapped = cv2.perspectiveTransform(
+        point,
+        np.asarray(H, dtype=np.float64)
+    )
+
     X, Y = mapped[0, 0]
 
     if not np.isfinite([X, Y]).all():
@@ -52,40 +129,92 @@ def transform_point(H, x, y):
     return float(X), float(Y)
 
 
-def save_calibration(path, H, camera_size, canvas_size, camera_points=None):
-    """Save calibration data as readable JSON."""
+def save_calibration(
+    path,
+    H,
+    camera_size,
+    canvas_size,
+    camera_points=None,
+    extra_data=None
+):
+    """
+    Sauvegarde la calibration dans le format JSON commun au projet.
+
+    Les champs supplémentaires (par exemple la méthode utilisée,
+    le nombre de coins du damier et les inliers RANSAC) sont facultatifs.
+    Les anciens appels de Four-Point restent compatibles.
+    """
+
+    H = np.asarray(H, dtype=np.float64)
+
+    if H.shape != (3, 3) or not np.isfinite(H).all():
+        raise ValueError("Impossible de sauvegarder une homographie invalide.")
+
     data = {
-        "homography_camera_to_canvas": np.asarray(H).tolist(),
+        "homography_camera_to_canvas": H.tolist(),
         "camera_width": int(camera_size[0]),
         "camera_height": int(camera_size[1]),
         "canvas_width": int(canvas_size[0]),
         "canvas_height": int(canvas_size[1]),
         "camera_points": (
-            np.asarray(camera_points).tolist() if camera_points is not None else None
+            np.asarray(camera_points, dtype=np.float32).tolist()
+            if camera_points is not None
+            else None
         )
     }
 
+    # Ajouter les informations spécifiques à une méthode sans
+    # dupliquer toute la logique de sauvegarde dans son script.
+    if extra_data:
+        data.update(extra_data)
+
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as f:
-        json.dump(data, f, indent=4)
+
+    with path.open("w", encoding="utf-8") as file:
+        json.dump(data, file, indent=4)
 
 
 def load_calibration(path):
-    """Load H and metadata. Returns a dictionary."""
+    """
+    Charge la calibration JSON et ajoute la matrice numpy sous la clé "H".
+    Le format historique est conservé.
+    """
+
     path = Path(path)
 
     if not path.exists():
         raise FileNotFoundError(
-            f"Calibration file not found: {path}. Run calibrate_four_points.py first."
+            f"Fichier de calibration introuvable : {path}. "
+            "Lance d'abord une calibration."
         )
 
-    with path.open("r", encoding="utf-8") as f:
-        data = json.load(f)
+    with path.open("r", encoding="utf-8") as file:
+        data = json.load(file)
 
-    H = np.asarray(data["homography_camera_to_canvas"], dtype=np.float64)
-    if H.shape != (3, 3):
-        raise ValueError("Invalid homography matrix in calibration file.")
+    if "homography_camera_to_canvas" not in data:
+        raise ValueError(
+            "Le fichier ne contient pas 'homography_camera_to_canvas'."
+        )
+
+    H = np.asarray(
+        data["homography_camera_to_canvas"],
+        dtype=np.float64
+    )
+
+    if H.shape != (3, 3) or not np.isfinite(H).all():
+        raise ValueError("La matrice d'homographie du fichier est invalide.")
+
+    required_sizes = (
+        "camera_width",
+        "camera_height",
+        "canvas_width",
+        "canvas_height"
+    )
+
+    for key in required_sizes:
+        if key not in data or int(data[key]) <= 0:
+            raise ValueError(f"Dimension absente ou invalide dans le JSON : {key}")
 
     data["H"] = H
     return data
@@ -93,17 +222,22 @@ def load_calibration(path):
 
 def camera_to_canvas(x, y, calibration):
     """
-    Convenience function for teammates.
-    calibration can be the dictionary returned by load_calibration().
-    Returns (X, Y), or None if the point is invalid/outside the canvas.
+    Transforme un point caméra vers les coordonnées du Root Widget.
+
+    calibration doit être le dictionnaire retourné par load_calibration().
+    Retourne (X, Y) en entiers si le point est dans la surface,
+    sinon None.
     """
+
     result = transform_point(calibration["H"], x, y)
+
     if result is None:
         return None
 
     X, Y = result
-    width = calibration["canvas_width"]
-    height = calibration["canvas_height"]
+
+    width = int(calibration["canvas_width"])
+    height = int(calibration["canvas_height"])
 
     if not (0 <= X < width and 0 <= Y < height):
         return None

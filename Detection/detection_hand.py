@@ -240,20 +240,33 @@ if __name__ == "__main__":
     import cv2
 
     det = HandDetector()
-    cap = cv2.VideoCapture(0)
+    cap = cv2.VideoCapture(0, cv2.CAP_MSMF)
+    print("Camera opened:", cap.isOpened())
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
 
     while True:
         ok, frame = cap.read()
+        if ok:
+            continue
+            """
+            print(
+                "Shape:", frame.shape,
+                "| Mean:", frame.mean(),
+                "| Min:", frame.min(),
+                "| Max:", frame.max()
+            )
+            """
         if not ok:
             continue
         pos = det.detect(frame)
+        """
         if pos is not None:
-                print(f"Coordonnées de l'index : x={pos[0]}, y={pos[1]}")
+                #print(f"Coordonnées de l'index : x={pos[0]}, y={pos[1]}")
+                continue
         else:
                 print("Aucune main détectée")
-
+        """
         if det.last_landmarks:
             for (x, y) in det.last_landmarks:
                 cv2.circle(frame, (int(x), int(y)), 3, (255, 200, 0), -1)
